@@ -1,0 +1,30 @@
+{
+  "antigravity-go-guard": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./scripts/run-node.sh ./scripts/hook-entry.mjs",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command|invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./scripts/run-node.sh ./scripts/hook-entry.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "./scripts/run-node.sh ./scripts/hook-entry.mjs",
+        "timeout": 8
+      }
+    ]
+  }
+}

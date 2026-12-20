@@ -1,0 +1,468 @@
+import fs from 'node:fs';
+
+const CONTEXT_WARN_THRESHOLD = 200_000;
+const SESSION_TOKEN_WARN_THRESHOLD = 500_000;
+const LOW_CACHE_HIT_THRESHOLD = 0.3;
+const LOW_CACHE_MIN_CALLS = 4;
+const DEFAULT_CONTEXT_LIMIT = 1_000_000;
+const CONTEXT_BAR_WIDTH = 16;
+
+function parseArgValue(value) {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (
+    trimmed === 'true' ||
+    trimmed === 'false' ||
+    trimmed === 'null' ||
+    trimmed.startsWith('"') ||
+    trimmed.startsWith('[') ||
+    trimmed.startsWith('{') ||
+    /^-?\d+(\.\d+)?$/.test(trimmed)
+  ) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return value;
+    }
+  }
+  return value;
+}
+
+function getArg(args, key) {
+  if (!args || typeof args !== 'object') return undefined;
+  if (Object.prototype.hasOwnProperty.call(args, key)) {
+    return parseArgValue(args[key]);
+  }
+  return undefined;
+}
+
+function parseTimestampMs(iso) {
+  if (!iso || typeof iso !== 'string') return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function createTokenBucket() {
+  return { input: 0, cacheRead: 0, output: 0, total: 0, cacheHitRate: 0 };
+}
+
+function addTokens(bucket, entry) {
+  const input = Number(entry?.input_tokens) || 0;
+  const cacheRead = Number(entry?.cache_read_tokens) || 0;
+  const output = Number(entry?.output_tokens) || 0;
+  bucket.input += input;
+  bucket.cacheRead += cacheRead;
+  bucket.output += output;
+  bucket.total += input + cacheRead + output;
+  return { input, cacheRead, output };
+}
+
+function finalizeTokenBucket(bucket) {
+  const promptTotal = bucket.input + bucket.cacheRead;
+  bucket.cacheHitRate = promptTotal > 0 ? bucket.cacheRead / promptTotal : 0;
+  return bucket;
+}
+
+function countSubagentsFromCall(call) {
+  const name = call?.name || '';
+  const args = call?.args || {};
+  if (name === 'invoke_subagent') {
+    const list = getArg(args, 'Subagents');
+    return Array.isArray(list) ? Math.max(list.length, 0) : 1;
+  }
+  if (name === 'swarm') {
+    const action = getArg(args, 'action');
+    if (action === 'add') {
+      const tasks = getArg(args, 'tasks');
+      if (Array.isArray(tasks) && tasks.length > 0) return tasks.length;
+      const n = Number(getArg(args, 'n'));
+      if (Number.isFinite(n) && n > 0) return Math.floor(n);
+      return 1;
+    }
+  }
+  return 0;
+}
+
+function getDurationMs(entries, nowMs) {
+  const timestamps = entries
+    .map((e) => parseTimestampMs(e?.created_at))
+    .filter((t) => t !== null);
+  if (timestamps.length === 0) return 0;
+  const start = timestamps[0];
+  const end = timestamps[timestamps.length - 1];
+  const effectiveEnd = Number.isFinite(nowMs) && nowMs > end ? nowMs : end;
+  return Math.max(0, effectiveEnd - start);
+}
+
+export function parseTranscriptFile(transcriptPath) {
+  if (!transcriptPath || typeof transcriptPath !== 'string') return [];
+  if (!fs.existsSync(transcriptPath)) return [];
+  const raw = fs.readFileSync(transcriptPath, 'utf8');
+  if (!raw.trim()) return [];
+  const entries = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object') {
+        entries.push(parsed);
+      }
+    } catch {
+      // Skip malformed partial lines safely.
+    }
+  }
+  return entries;
+}
+
+function textLength(value) {
+  if (!value) return 0;
+  if (typeof value === 'string') return value.length;
+  try {
+    return JSON.stringify(value).length;
+  } catch {
+    return 0;
+  }
+}
+
+function computeContextComposition(entries) {
+  let messages = 0;
+  let tools = 0;
+  let system = 0;
+
+  for (const entry of entries) {
+    const type = entry?.type;
+    if (type === 'USER_INPUT') {
+      messages += textLength(entry?.content);
+    } else if (type === 'PLANNER_RESPONSE') {
+      messages += textLength(entry?.content) + textLength(entry?.thinking);
+      if (Array.isArray(entry?.tool_calls) && entry.tool_calls.length > 0) {
+        tools += textLength(entry.tool_calls);
+      }
+    } else if (type === 'GENERIC') {
+      tools += textLength(entry?.content) + textLength(entry?.error);
+    } else if (type === 'SYSTEM_MESSAGE' || type === 'CHECKPOINT') {
+      system += textLength(entry?.content);
+    }
+  }
+
+  const totalChars = messages + tools + system;
+  if (totalChars <= 0) {
+    return {
+      messages,
+      tools,
+      system,
+      totalChars: 0,
+      messagesPct: 0,
+      toolsPct: 0,
+      systemPct: 0,
+    };
+  }
+
+  return {
+    messages,
+    tools,
+    system,
+    totalChars,
+    messagesPct: Math.round((messages / totalChars) * 1000) / 10,
+    toolsPct: Math.round((tools / totalChars) * 1000) / 10,
+    systemPct: Math.round((system / totalChars) * 1000) / 10,
+  };
+}
+
+function buildProgressBar(rate, width = CONTEXT_BAR_WIDTH) {
+  const clamped = Math.max(0, Math.min(1, Number(rate) || 0));
+  const filled = Math.round(clamped * width);
+  return `${'█'.repeat(filled)}${'░'.repeat(Math.max(0, width - filled))}`;
+}
+
+export function analyzeTranscript(entries, { nowMs, contextLimit } = {}) {
+  const safeEntries = Array.isArray(entries) ? entries : [];
+  const effectiveContextLimit =
+    Number.isFinite(contextLimit) && contextLimit > 0 ? contextLimit : DEFAULT_CONTEXT_LIMIT;
+  let lastUserIdx = -1;
+  for (let i = safeEntries.length - 1; i >= 0; i -= 1) {
+    if (safeEntries[i]?.type === 'USER_INPUT') {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  const turnEntries = lastUserIdx >= 0 ? safeEntries.slice(lastUserIdx) : safeEntries;
+
+  let lastResp = null;
+  for (let i = turnEntries.length - 1; i >= 0; i -= 1) {
+    if (turnEntries[i]?.type === 'PLANNER_RESPONSE') {
+      lastResp = turnEntries[i];
+      break;
+    }
+  }
+
+  const hasToolCalls = Array.isArray(lastResp?.tool_calls) && lastResp.tool_calls.length > 0;
+  const isTurnComplete = Boolean(lastResp && !hasToolCalls);
+  const finalStepIndex = typeof lastResp?.step_index === 'number' ? lastResp.step_index : null;
+
+  const turnDurationMs = getDurationMs(turnEntries, nowMs);
+  const sessionDurationMs = getDurationMs(safeEntries, nowMs);
+
+  const turnTokens = createTokenBucket();
+  const sessionTokens = createTokenBucket();
+  const byModel = {};
+  let peakContextTokens = 0;
+  let latestContextTokens = 0;
+  let turnModelCalls = 0;
+
+  let turnSubagents = 0;
+  let sessionSubagents = 0;
+  let daemonStarted = 0;
+  let daemonKilled = 0;
+  const daemonLabels = [];
+  let turnFailedCommands = 0;
+  let sessionFailedCommands = 0;
+
+  for (const entry of safeEntries) {
+    if (entry?.type === 'PLANNER_RESPONSE') {
+      const { input, cacheRead, output } = addTokens(sessionTokens, entry);
+      const contextSize = input + cacheRead;
+      if (contextSize > peakContextTokens) peakContextTokens = contextSize;
+      if (contextSize > 0) latestContextTokens = contextSize;
+
+      const model = typeof entry?.model === 'string' && entry.model.trim() ? entry.model.trim() : 'unknown';
+      if (!byModel[model]) {
+        byModel[model] = { calls: 0, input: 0, cacheRead: 0, output: 0 };
+      }
+      byModel[model].calls += 1;
+      byModel[model].input += input;
+      byModel[model].cacheRead += cacheRead;
+      byModel[model].output += output;
+
+      if (Array.isArray(entry?.tool_calls)) {
+        for (const call of entry.tool_calls) {
+          sessionSubagents += countSubagentsFromCall(call);
+          const name = call?.name || '';
+          const args = call?.args || {};
+          if (name === 'run_command' && getArg(args, 'IsDaemon') === true) {
+            daemonStarted += 1;
+            const label =
+              getArg(args, 'toolSummary') ||
+              String(getArg(args, 'CommandLine') || 'daemon').slice(0, 48);
+            daemonLabels.push(label);
+          } else if (name === 'schedule' && getArg(args, 'IsDaemon') === true) {
+            daemonStarted += 1;
+            daemonLabels.push('scheduled-daemon');
+          } else if (name === 'manage_task' && getArg(args, 'Action') === 'kill') {
+            daemonKilled += 1;
+          }
+        }
+      }
+    } else if (entry?.type === 'GENERIC' && typeof entry?.exit_code === 'number' && entry.exit_code !== 0) {
+      sessionFailedCommands += 1;
+    }
+  }
+
+  for (const entry of turnEntries) {
+    if (entry?.type === 'PLANNER_RESPONSE') {
+      turnModelCalls += 1;
+      addTokens(turnTokens, entry);
+      if (Array.isArray(entry?.tool_calls)) {
+        for (const call of entry.tool_calls) {
+          turnSubagents += countSubagentsFromCall(call);
+        }
+      }
+    } else if (entry?.type === 'GENERIC' && typeof entry?.exit_code === 'number' && entry.exit_code !== 0) {
+      turnFailedCommands += 1;
+    }
+  }
+
+  finalizeTokenBucket(turnTokens);
+  finalizeTokenBucket(sessionTokens);
+
+  const activeDaemonCount = Math.max(0, daemonStarted - daemonKilled);
+  const resolvedLatestContext = latestContextTokens > 0 ? latestContextTokens : peakContextTokens;
+  const contextUsageRate = Math.min(1, Math.max(0, resolvedLatestContext / effectiveContextLimit));
+  const turnOutputTokPerSec =
+    turnDurationMs >= 1000 && turnTokens.output > 0
+      ? Math.round(turnTokens.output / (turnDurationMs / 1000))
+      : null;
+  const contextComposition = computeContextComposition(safeEntries);
+  const anomalies = [];
+
+  if (turnFailedCommands >= 3) {
+    anomalies.push({
+      severity: 'warn',
+      code: 'repeated-command-failures',
+      message: `本轮出现 ${turnFailedCommands} 次命令非零退出，可能存在反复试错循环，建议检查根因或走紧急修复流程。`,
+    });
+  } else if (turnFailedCommands >= 1) {
+    anomalies.push({
+      severity: 'info',
+      code: 'command-failures',
+      message: `本轮有 ${turnFailedCommands} 次命令退出异常（已收尾或已重试），必要时可复核报错输出。`,
+    });
+  }
+
+  if (activeDaemonCount > 0) {
+    const labelSuffix = daemonLabels.length > 0 ? `（如：${daemonLabels.slice(-3).join('、')}）` : '';
+    anomalies.push({
+      severity: 'warn',
+      code: 'active-daemons',
+      message: `会话中启动的后台守护任务疑似仍有 ${activeDaemonCount} 个未终止${labelSuffix}，建议确认是否需要清理。`,
+    });
+  }
+
+  if (peakContextTokens >= CONTEXT_WARN_THRESHOLD || sessionTokens.total >= SESSION_TOKEN_WARN_THRESHOLD) {
+    anomalies.push({
+      severity: 'warn',
+      code: 'high-context-usage',
+      message: `上下文峰值达 ${formatTokens(peakContextTokens)}（累计总 Token ${formatTokens(sessionTokens.total)}），建议执行 \`/compact\` 压缩后再继续。`,
+    });
+  }
+
+  if (turnModelCalls >= LOW_CACHE_MIN_CALLS && turnTokens.cacheHitRate < LOW_CACHE_HIT_THRESHOLD) {
+    anomalies.push({
+      severity: 'info',
+      code: 'low-cache-hit-rate',
+      message: `本轮缓存命中率偏低（${formatPercent(turnTokens.cacheHitRate)}），多轮长任务可尽量保持单会话连续或先 \`/plan\` 收敛范围。`,
+    });
+  }
+
+  return {
+    isTurnComplete,
+    finalStepIndex,
+    turnDurationMs,
+    sessionDurationMs,
+    turnModelCalls,
+    turnTokens,
+    sessionTokens,
+    peakContextTokens,
+    latestContextTokens: resolvedLatestContext,
+    contextLimit: effectiveContextLimit,
+    contextUsageRate,
+    turnOutputTokPerSec,
+    contextComposition,
+    byModel,
+    turnSubagents,
+    sessionSubagents,
+    daemonStarted,
+    daemonKilled,
+    activeDaemonCount,
+    daemonLabels,
+    turnFailedCommands,
+    sessionFailedCommands,
+    anomalies,
+  };
+}
+
+function formatDuration(ms) {
+  const totalSec = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (min < 60) return sec > 0 ? `${min}m ${sec}s` : `${min}m`;
+  const hr = Math.floor(min / 60);
+  const remMin = min % 60;
+  return remMin > 0 ? `${hr}h ${remMin}m` : `${hr}h`;
+}
+
+function formatTokens(count) {
+  const n = Math.max(0, Math.round(Number(count) || 0));
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
+}
+
+function formatPercent(rate) {
+  const pct = Math.max(0, Math.min(1, Number(rate) || 0)) * 100;
+  return `${pct.toFixed(1)}%`;
+}
+
+export function renderDiagnosticCard(report, { mode = 'standard' } = {}) {
+  if (!report) return '';
+  const normalizedMode =
+    mode === 'compact' || mode === 'detailed' ? mode : 'standard';
+  const speedPart =
+    typeof report.turnOutputTokPerSec === 'number' && report.turnOutputTokPerSec > 0
+      ? ` (均速 \`~${report.turnOutputTokPerSec} tok/s\`)`
+      : '';
+  const telemetryLine = `⏱️ 本轮 \`${formatDuration(report.turnDurationMs)}\`${speedPart} · 累计 \`${formatDuration(report.sessionDurationMs)}\` ｜ 🪙 累计 \`${formatTokens(report.sessionTokens.total)} tok\` · 缓存命中 \`${formatPercent(report.sessionTokens.cacheHitRate)}\``;
+
+  const contextLimit = report.contextLimit || DEFAULT_CONTEXT_LIMIT;
+  const latestCtx =
+    typeof report.latestContextTokens === 'number'
+      ? report.latestContextTokens
+      : report.peakContextTokens || 0;
+  const usageRate =
+    typeof report.contextUsageRate === 'number'
+      ? report.contextUsageRate
+      : Math.min(1, Math.max(0, latestCtx / contextLimit));
+  const bar = buildProgressBar(usageRate);
+  const contextLine = `📊 **上下文窗口** \`${bar}\` \`${formatPercent(usageRate)}\`（当前 \`${formatTokens(latestCtx)}\` / \`${formatTokens(contextLimit)}\`，峰值 \`${formatTokens(report.peakContextTokens)}\`）`;
+
+  const lines = [
+    '### 🧭 Antigravity-Go 任务结项诊断',
+    '',
+    telemetryLine,
+    '',
+    contextLine,
+  ];
+
+  const comp = report.contextComposition;
+  if (normalizedMode !== 'compact' && comp && comp.totalChars > 0) {
+    lines.push(
+      `  - 内容构成估算：消息 \`${comp.messagesPct.toFixed(1)}%\` · 工具 \`${comp.toolsPct.toFixed(1)}%\` · 系统/压缩 \`${comp.systemPct.toFixed(1)}%\``
+    );
+  }
+
+  if (normalizedMode !== 'compact') {
+    lines.push(
+      `- **本轮 Token**：\`${formatTokens(report.turnTokens.total)}\`（Input \`${formatTokens(report.turnTokens.input)}\` / Cache \`${formatTokens(report.turnTokens.cacheRead)}\` / Output \`${formatTokens(report.turnTokens.output)}\`，缓存命中率 \`${formatPercent(report.turnTokens.cacheHitRate)}\`）`,
+      `- **并发与后台**：Subagent 本轮 \`${report.turnSubagents}\` / 累计 \`${report.sessionSubagents}\` · 疑似运行中的后台守护任务 \`${report.activeDaemonCount}\` · 命令异常退出 本轮 \`${report.turnFailedCommands}\` / 累计 \`${report.sessionFailedCommands}\``
+    );
+
+    const modelNames = Object.keys(report.byModel || {});
+    const showModelTable =
+      normalizedMode === 'detailed' ? modelNames.length >= 1 : modelNames.length > 1;
+    if (showModelTable) {
+      lines.push('', '| 模型 | 调用次数 | Input | Cache Read | Output |');
+      lines.push('| :--- | ---: | ---: | ---: | ---: |');
+      for (const model of modelNames) {
+        const m = report.byModel[model];
+        lines.push(
+          `| \`${model}\` | ${m.calls} | ${formatTokens(m.input)} | ${formatTokens(m.cacheRead)} | ${formatTokens(m.output)} |`
+        );
+      }
+    }
+  }
+
+  const anomalies = Array.isArray(report.anomalies) ? report.anomalies : [];
+  if (normalizedMode === 'compact') {
+    if (anomalies.length > 0) {
+      lines.push('', '**异常提醒**');
+      for (const item of anomalies) {
+        const icon = item.severity === 'warn' ? '⚠️' : 'ℹ️';
+        lines.push(`- ${icon} ${item.message}`);
+      }
+    }
+  } else {
+    lines.push('', '**自动运行分析**');
+    if (anomalies.length === 0) {
+      lines.push('- ✅ 运行健康，未检测到明显异常');
+    } else {
+      for (const item of anomalies) {
+        const icon = item.severity === 'warn' ? '⚠️' : 'ℹ️';
+        lines.push(`- ${icon} ${item.message}`);
+      }
+    }
+  }
+
+  const hasWarn = anomalies.some((a) => a.severity === 'warn');
+  const nextActions = ['是否需要执行 `/learn` 沉淀本次纠偏或项目经验？'];
+  if (report.peakContextTokens >= CONTEXT_WARN_THRESHOLD || report.sessionTokens.total >= SESSION_TOKEN_WARN_THRESHOLD) {
+    nextActions.push('是否立即执行 `/compact` 释放上下文？');
+  }
+  if (hasWarn) {
+    nextActions.push('检测到告警项，是否需要针对上述问题做优化或紧急修复？');
+  }
+  lines.push('', `> **结项提醒**：${nextActions.join(' · ')}`);
+
+  return lines.join('\n');
+}

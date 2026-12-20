@@ -1,0 +1,12 @@
+{
+  "name": "antigravity-go",
+  "displayName": "Antigravity Go",
+  "version": "1.0.0",
+  "description": "面向 Antigravity 原生 Orchestrator 工作流的零冲突工程技能包、生产安全硬闸与零 Token 任务结项诊断报告插件。",
+  "author": "biranzhong",
+  "suggestedPrompts": [
+    "/plan 分析当前项目待办需求，按最小改动原则输出实现计划与验证命令",
+    "用安全隔离与差异审计标准审查当前 git diff 中的高风险变更",
+    "排查当前报错的根因，给出先红后绿的最小复现与修复方案"
+  ]
+}
