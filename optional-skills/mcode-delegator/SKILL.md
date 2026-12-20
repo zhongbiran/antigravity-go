@@ -52,7 +52,19 @@ node ~/.gemini/config/plugins/antigravity-go/scripts/mcode-run.mjs \
   --cwd /path/to/repo
 ```
 
-## 4. 并发与熔断纪律
+## 4. 有界委派模板（省步数防空转）
+
+派发 `--prompt` 时尽量压缩为五段式，避免 `mcode` 无止境翻文件或反复绕路：
+
+```text
+TASK: 要完成的具体改动
+SOURCES: 只允许重点参考的 2~4 个文件/目录
+OUTPUT: 期望的产物与验证命令
+STOP WHEN: 满足哪些条件即立即结束（如相关单测通过）
+IF STUCK: 卡壳或报错 2 次时直接停下返回原因，禁止自行反复绕路
+```
+
+## 5. 并发与熔断纪律
 
 1. **并发上限**：同一批最多并行 **2~3 个** `mcode-run.mjs`（绝不超过 4 个），且各任务修改的文件归属必须严格互斥。
 2. **2 次失败即熔断**：同一子任务连续失败或超时达到 **2 次**时，立即停止重试 `mcode`，改由 Antigravity 原生 Executor 接管或回报规划者。
