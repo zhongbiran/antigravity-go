@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { DEFAULT_PRESET, PRESETS, resolveMcodeBinary } from './mcode-run.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -126,12 +126,50 @@ function listCoreSkillNames(repoRoot) {
     .sort();
 }
 
+const UNIX_HOOK_COMMAND = './scripts/run-node.sh ./scripts/hook-entry.mjs';
+const WIN_HOOK_COMMAND = '.\\scripts\\run-node.cmd .\\scripts\\hook-entry.mjs';
+
+export function resolveHookCommand(platform = process.platform) {
+  return platform === 'win32' ? WIN_HOOK_COMMAND : UNIX_HOOK_COMMAND;
+}
+
+export function renderHooksConfig(rawHooksJson, platform = process.platform) {
+  const targetCommand = resolveHookCommand(platform);
+  const parsed = JSON.parse(rawHooksJson);
+
+  const rewriteHandlers = (handlers) => {
+    if (!Array.isArray(handlers)) return;
+    for (const handler of handlers) {
+      if (handler && typeof handler === 'object' && handler.command === UNIX_HOOK_COMMAND) {
+        handler.command = targetCommand;
+      }
+    }
+  };
+
+  for (const hookSpec of Object.values(parsed)) {
+    if (!hookSpec || typeof hookSpec !== 'object') continue;
+    for (const [eventName, eventEntries] of Object.entries(hookSpec)) {
+      if (eventName === 'enabled' || !Array.isArray(eventEntries)) continue;
+      if (eventName === 'PreToolUse' || eventName === 'PostToolUse') {
+        for (const group of eventEntries) {
+          rewriteHandlers(group?.hooks);
+        }
+      } else {
+        rewriteHandlers(eventEntries);
+      }
+    }
+  }
+
+  return `${JSON.stringify(parsed, null, 2)}\n`;
+}
+
 export function installPlugin({
   repoRoot = REPO_ROOT,
   targetDir = TARGET_DIR,
   delegate = 'none',
   useCopy = false,
   dryRun = false,
+  platform = process.platform,
 } = {}) {
   const delegateMeta = delegate && delegate !== 'none' ? DELEGATE_CLIS[delegate] : null;
   if (delegate !== 'none' && !delegateMeta) {
@@ -156,9 +194,11 @@ export function installPlugin({
     installedSkills.push(delegateMeta.skillName);
   }
 
+  const hookCommand = resolveHookCommand(platform);
   const marker = {
     managedBy: PLUGIN_NAME,
     mode: useCopy ? 'copy' : 'link',
+    platform,
     delegateCli: delegateMeta ? delegateMeta.id : 'none',
     defaultPreset: delegateMeta ? DEFAULT_PRESET : null,
     installedAt: new Date().toISOString(),
@@ -173,8 +213,13 @@ export function installPlugin({
 
     for (const rel of CORE_FILES) {
       const src = path.join(repoRoot, rel);
-      if (fs.existsSync(src)) {
-        linkOrCopy(src, path.join(targetDir, rel), useCopy, false);
+      if (!fs.existsSync(src)) continue;
+      const dest = path.join(targetDir, rel);
+      if (rel === 'hooks.json' && platform === 'win32') {
+        const raw = fs.readFileSync(src, 'utf8');
+        fs.writeFileSync(dest, renderHooksConfig(raw, platform), 'utf8');
+      } else {
+        linkOrCopy(src, dest, useCopy, false);
       }
     }
 
@@ -202,6 +247,8 @@ export function installPlugin({
   return {
     targetDir,
     mode: marker.mode,
+    platform,
+    hookCommand,
     delegateCli: marker.delegateCli,
     defaultPreset: marker.defaultPreset,
     coreSkills,
@@ -225,7 +272,7 @@ async function promptDelegateSelection({
 
   console.log('');
   log('请选择是否启用额外的委派 CLI（当前仅支持 mcode）：');
-  console.log('  1) 不启用额外委派 CLI（仅安装内置核心技能）');
+  console.log('  1) 不启用额外委派 CLI（仅安装内置 9 个核心技能）');
   console.log(
     `  2) 启用 MiniMax Code CLI (mcode)（默认 fast = DeepSeek-Flash-1214）[${detectLabel}]`
   );
@@ -249,7 +296,7 @@ function readDelegateEnabledStatus(targetDir = TARGET_DIR) {
 }
 
 function printEnvironmentCheck(targetDir = TARGET_DIR) {
-  log('伴生插件与执行环境自检（均为可选增强，缺失不影响内置核心技能运行）：');
+  log('伴生插件与执行环境自检（均为可选增强，缺失不影响内置 9 个核心技能运行）：');
   console.log('');
   console.log('  插件 / 工具                     状态          说明');
   console.log('  ------------------------------  ------------  ----------------------------------------------');
@@ -361,6 +408,23 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function normalizeRealPath(filePath) {
+  try {
+    return fs.realpathSync.native(filePath);
+  } catch {
+    return path.resolve(filePath);
+  }
+}
+
+function isMainModule(metaUrl, argv1 = process.argv[1], platform = process.platform) {
+  if (!argv1) return false;
+  const selfPath = normalizeRealPath(fileURLToPath(metaUrl));
+  const entryPath = normalizeRealPath(argv1);
+  return platform === 'win32'
+    ? selfPath.toLowerCase() === entryPath.toLowerCase()
+    : selfPath === entryPath;
+}
+
+if (isMainModule(import.meta.url, process.argv[1])) {
   main();
 }

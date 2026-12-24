@@ -139,6 +139,7 @@ test('completed multi-model turn computes durations, tokens, subagents, daemons,
   assert.match(card, /gemini-4-neon-medium/);
   assert.match(card, /gemini-helium-medium/);
   assert.match(card, /\/learn/);
+  assert.match(card, /\/review-and-reflection/);
   assert.match(card, /\/compact/);
 });
 
@@ -340,4 +341,245 @@ test('coaching hints detect high tool output ratio, Gemini API without docs MCP,
     reportWithDocs.anomalies.some((a) => a.code === 'gemini-api-without-docs-mcp'),
     false
   );
+});
+
+test('non-daemon background task keeps turn incomplete until completion message arrives', () => {
+  const entries = [
+    { step_index: 0, type: 'USER_INPUT', created_at: '2026-12-24T03:40:00Z' },
+    {
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-24T03:40:01Z',
+      model: 'gemini-helium-medium',
+      tool_calls: [{ name: 'run_command', args: { CommandLine: '"pwsh -File build.ps1"' } }],
+    },
+    {
+      step_index: 2,
+      type: 'GENERIC',
+      created_at: '2026-12-24T03:40:02Z',
+      content:
+        'Tool is running as a background task with task id: conv/task-10\nTask Description: pwsh -File build.ps1',
+    },
+    {
+      step_index: 3,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-24T03:40:05Z',
+      model: 'gemini-helium-medium',
+      content: 'Waiting for background build.',
+      tool_calls: [],
+    },
+  ];
+  const waitingReport = analyzeTranscript(entries);
+  assert.equal(waitingReport.isTurnComplete, false);
+  assert.equal(waitingReport.hasPendingAsync, true);
+  assert.deepEqual(waitingReport.pendingBackgroundTasks, ['conv/task-10']);
+
+  entries.push({
+    step_index: 4,
+    type: 'SYSTEM_MESSAGE',
+    source: 'SYSTEM',
+    created_at: '2026-12-24T03:40:20Z',
+    content: '<SYSTEM_MESSAGE>\n[Message] sender=conv/task-10 content=done\n</SYSTEM_MESSAGE>',
+  });
+  assert.equal(analyzeTranscript(entries).isTurnComplete, false);
+
+  entries.push({
+    step_index: 5,
+    type: 'PLANNER_RESPONSE',
+    created_at: '2026-12-24T03:40:22Z',
+    model: 'gemini-helium-medium',
+    content: 'All done.',
+    tool_calls: [],
+  });
+  const doneReport = analyzeTranscript(entries);
+  assert.equal(doneReport.isTurnComplete, true);
+  assert.equal(doneReport.hasPendingAsync, false);
+  assert.deepEqual(doneReport.pendingBackgroundTasks, []);
+});
+
+test('daemon background task does not block turn completion', () => {
+  const entries = [
+    { step_index: 0, type: 'USER_INPUT', created_at: '2026-12-24T03:40:00Z' },
+    {
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-24T03:40:01Z',
+      model: 'gemini-helium-medium',
+      tool_calls: [
+        { name: 'run_command', args: { CommandLine: '"npm run dev"', IsDaemon: 'true', toolSummary: '"Dev server"' } },
+      ],
+    },
+    {
+      step_index: 2,
+      type: 'GENERIC',
+      created_at: '2026-12-24T03:40:02Z',
+      content: 'Tool is running as a background task with task id: conv/task-daemon\nTask Description: npm run dev',
+    },
+    {
+      step_index: 3,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-24T03:40:03Z',
+      model: 'gemini-helium-medium',
+      content: 'Dev server started.',
+      tool_calls: [],
+    },
+  ];
+  const report = analyzeTranscript(entries);
+  assert.equal(report.isTurnComplete, true);
+  assert.equal(report.hasPendingAsync, false);
+  assert.deepEqual(report.pendingBackgroundTasks, []);
+});
+
+test('manage_task kill and TimerCondition any clear pending background tasks', () => {
+  const entries = [
+    { step_index: 0, type: 'USER_INPUT', created_at: '2026-12-24T03:40:00Z' },
+    {
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-24T03:40:01Z',
+      model: 'gemini-helium-medium',
+      tool_calls: [
+        { name: 'run_command', args: { CommandLine: '"long cmd"' } },
+        { name: 'schedule', args: { DurationSeconds: '60', Prompt: '"Check build"', TimerCondition: '"any"' } },
+      ],
+    },
+    {
+      step_index: 2,
+      type: 'GENERIC',
+      created_at: '2026-12-24T03:40:02Z',
+      content: 'Tool is running as a background task with task id: conv/task-a\nTask Description: long cmd',
+    },
+    {
+      step_index: 3,
+      type: 'GENERIC',
+      created_at: '2026-12-24T03:40:02Z',
+      content: 'Tool is running as a background task with task id: conv/task-timer\nTask Description: Timer: 1m, Prompt: Check build',
+    },
+    {
+      step_index: 4,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-24T03:40:03Z',
+      model: 'gemini-helium-medium',
+      tool_calls: [{ name: 'manage_task', args: { Action: '"kill"', TaskId: '"conv/task-a"' } }],
+    },
+    {
+      step_index: 5,
+      type: 'SYSTEM_MESSAGE',
+      source: 'SYSTEM',
+      created_at: '2026-12-24T03:40:10Z',
+      content: '<SYSTEM_MESSAGE>\n[Message] sender=other-event content=wakeup\n</SYSTEM_MESSAGE>',
+    },
+    {
+      step_index: 6,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-24T03:40:12Z',
+      model: 'gemini-helium-medium',
+      content: 'Finished.',
+      tool_calls: [],
+    },
+  ];
+  const report = analyzeTranscript(entries);
+  assert.equal(report.isTurnComplete, true);
+  assert.deepEqual(report.pendingBackgroundTasks, []);
+});
+
+test('pending subagents block completion until reply and ignore manage_subagents list output', () => {
+  const entries = [
+    { step_index: 0, type: 'USER_INPUT', created_at: '2026-12-24T03:40:00Z' },
+    {
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-24T03:40:01Z',
+      model: 'gemini-4-neon-medium',
+      tool_calls: [{ name: 'invoke_subagent', args: { TypeName: '"research"' } }],
+    },
+    {
+      step_index: 2,
+      type: 'GENERIC',
+      created_at: '2026-12-24T03:40:02Z',
+      content: 'Created the following subagent:\n{\n  "conversationId": "sub-1"\n}',
+    },
+    {
+      step_index: 3,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-24T03:40:03Z',
+      model: 'gemini-4-neon-medium',
+      content: 'Waiting for sub-1.',
+      tool_calls: [],
+    },
+  ];
+  const waiting = analyzeTranscript(entries);
+  assert.equal(waiting.isTurnComplete, false);
+  assert.deepEqual(waiting.pendingSubagents, ['sub-1']);
+
+  entries.push(
+    {
+      step_index: 4,
+      type: 'SYSTEM_MESSAGE',
+      source: 'SYSTEM',
+      created_at: '2026-12-24T03:40:10Z',
+      content: '<SYSTEM_MESSAGE>\n[Message] sender=sub-1 content=findings\n</SYSTEM_MESSAGE>',
+    },
+    {
+      step_index: 5,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-24T03:40:11Z',
+      model: 'gemini-4-neon-medium',
+      tool_calls: [{ name: 'manage_subagents', args: { Action: '"list"' } }],
+    },
+    {
+      step_index: 6,
+      type: 'GENERIC',
+      created_at: '2026-12-24T03:40:12Z',
+      content: 'You have 1 active subagent(s):\n[{"role":"Researcher","conversationId":"sub-1"}]',
+    },
+    {
+      step_index: 7,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-24T03:40:13Z',
+      model: 'gemini-4-neon-medium',
+      content: 'Summary ready.',
+      tool_calls: [],
+    }
+  );
+  const done = analyzeTranscript(entries);
+  assert.equal(done.isTurnComplete, true);
+  assert.deepEqual(done.pendingSubagents, []);
+
+  entries.push(
+    {
+      step_index: 8,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-24T03:40:14Z',
+      model: 'gemini-4-neon-medium',
+      tool_calls: [{ name: 'send_message', args: { Recipient: '"sub-2"', Message: '"hi"' } }],
+    },
+    {
+      step_index: 9,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-24T03:40:15Z',
+      model: 'gemini-4-neon-medium',
+      content: 'Sent to sub-2.',
+      tool_calls: [],
+    }
+  );
+  assert.equal(analyzeTranscript(entries).isTurnComplete, false);
+  entries.push(
+    {
+      step_index: 10,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-24T03:40:16Z',
+      model: 'gemini-4-neon-medium',
+      tool_calls: [{ name: 'manage_subagents', args: { Action: '"kill"', ConversationIds: '["sub-2"]' } }],
+    },
+    {
+      step_index: 11,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-24T03:40:17Z',
+      model: 'gemini-4-neon-medium',
+      content: 'Killed sub-2.',
+      tool_calls: [],
+    }
+  );
+  assert.equal(analyzeTranscript(entries).isTurnComplete, true);
 });

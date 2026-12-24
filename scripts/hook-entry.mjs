@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { checkCommandIsolation } from './isolation-guard.mjs';
 import {
   analyzeTranscript,
@@ -188,7 +188,24 @@ export function handleHookPayload(payload, options = {}) {
   return {};
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function normalizeRealPath(filePath) {
+  try {
+    return fs.realpathSync.native(filePath);
+  } catch {
+    return path.resolve(filePath);
+  }
+}
+
+export function isMainModule(metaUrl, argv1 = process.argv[1], platform = process.platform) {
+  if (!argv1) return false;
+  const selfPath = normalizeRealPath(fileURLToPath(metaUrl));
+  const entryPath = normalizeRealPath(argv1);
+  return platform === 'win32'
+    ? selfPath.toLowerCase() === entryPath.toLowerCase()
+    : selfPath === entryPath;
+}
+
+if (isMainModule(import.meta.url, process.argv[1])) {
   const raw = readStdinSync().trim();
   let payload = {};
   if (raw) {

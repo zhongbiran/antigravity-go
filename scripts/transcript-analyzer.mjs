@@ -185,6 +185,135 @@ function buildProgressBar(rate, width = CONTEXT_BAR_WIDTH) {
   return `${'█'.repeat(filled)}${'░'.repeat(Math.max(0, width - filled))}`;
 }
 
+function detectPendingAsyncWork(turnEntries) {
+  const pendingTasks = new Map();
+  const pendingSubagents = new Set();
+  let recentDaemonHints = [];
+  let recentTimerHints = [];
+  let recentAllBackgroundCallsAreDaemon = false;
+
+  for (const entry of turnEntries) {
+    const type = entry?.type;
+    if (type === 'PLANNER_RESPONSE') {
+      recentDaemonHints = [];
+      recentTimerHints = [];
+      let bgCallCount = 0;
+      let daemonBgCallCount = 0;
+
+      if (Array.isArray(entry?.tool_calls)) {
+        for (const call of entry.tool_calls) {
+          const name = call?.name || '';
+          const args = call?.args || {};
+          if (name === 'run_command') {
+            bgCallCount += 1;
+            if (getArg(args, 'IsDaemon') === true) {
+              daemonBgCallCount += 1;
+              const cmd = getArg(args, 'CommandLine');
+              const summary = getArg(args, 'toolSummary');
+              if (cmd) recentDaemonHints.push(String(cmd));
+              if (summary) recentDaemonHints.push(String(summary));
+            }
+          } else if (name === 'schedule') {
+            bgCallCount += 1;
+            if (getArg(args, 'IsDaemon') === true) {
+              daemonBgCallCount += 1;
+              const prompt = getArg(args, 'Prompt');
+              const cron = getArg(args, 'CronExpression');
+              if (prompt) recentDaemonHints.push(String(prompt));
+              if (cron) recentDaemonHints.push(String(cron));
+            } else {
+              recentTimerHints.push({
+                prompt: String(getArg(args, 'Prompt') || ''),
+                timerCondition: String(getArg(args, 'TimerCondition') || 'never'),
+              });
+            }
+          } else if (name === 'run_workflow') {
+            bgCallCount += 1;
+          } else if (name === 'manage_task') {
+            if (getArg(args, 'Action') === 'kill') {
+              const taskId = String(getArg(args, 'TaskId') || '');
+              if (taskId) pendingTasks.delete(taskId);
+            }
+          } else if (name === 'send_message') {
+            const recipient = getArg(args, 'Recipient');
+            if (recipient) pendingSubagents.add(String(recipient));
+          } else if (name === 'manage_subagents') {
+            const action = getArg(args, 'Action');
+            if (action === 'kill_all') {
+              pendingSubagents.clear();
+            } else if (action === 'kill') {
+              const ids = getArg(args, 'ConversationIds');
+              if (Array.isArray(ids)) {
+                for (const id of ids) {
+                  if (id) pendingSubagents.delete(String(id));
+                }
+              }
+            }
+          }
+        }
+      }
+
+      recentAllBackgroundCallsAreDaemon = bgCallCount > 0 && bgCallCount === daemonBgCallCount;
+    } else if (type === 'GENERIC') {
+      const content = typeof entry?.content === 'string' ? entry.content : '';
+      const taskMatch = content.match(/Tool is running as a background task with task id:\s*([^\s\r\n]+)/i);
+      if (taskMatch) {
+        const taskId = taskMatch[1];
+        const taskDesc = (content.match(/Task Description:\s*([^\r\n]+)/i)?.[1] || '').trim();
+        const isDaemonTask =
+          recentAllBackgroundCallsAreDaemon ||
+          recentDaemonHints.some((hint) => hint && (taskDesc.includes(hint) || hint.includes(taskDesc)));
+        if (!isDaemonTask) {
+          const isTimer = /^Timer:/i.test(taskDesc);
+          let timerCondition = 'never';
+          if (isTimer && recentTimerHints.length > 0) {
+            const matchedHint = recentTimerHints.find((h) => h.prompt && taskDesc.includes(h.prompt));
+            timerCondition = (matchedHint || recentTimerHints[0]).timerCondition || 'never';
+          }
+          pendingTasks.set(taskId, { isTimer, timerCondition });
+        }
+      }
+
+      const subagentSliceMatch = content.match(/Created the following subagent[\s\S]*$/i);
+      if (subagentSliceMatch) {
+        const slice = subagentSliceMatch[0];
+        const idRegex = /"conversationId"\s*:\s*"([^"]+)"/g;
+        let idMatch;
+        while ((idMatch = idRegex.exec(slice)) !== null) {
+          pendingSubagents.add(idMatch[1]);
+        }
+      }
+    } else if (type === 'SYSTEM_MESSAGE' && entry?.source !== 'SYSTEM_SDK') {
+      const content = typeof entry?.content === 'string' ? entry.content : '';
+      const senders = new Set();
+      const senderRegex = /sender=([^\s\]\r\n]+)/g;
+      let match;
+      while ((match = senderRegex.exec(content)) !== null) {
+        senders.add(match[1]);
+      }
+      const taskFinishedRegex = /Task id "([^"]+)" finished/g;
+      while ((match = taskFinishedRegex.exec(content)) !== null) {
+        senders.add(match[1]);
+      }
+
+      for (const sender of senders) {
+        pendingTasks.delete(sender);
+        pendingSubagents.delete(sender);
+        for (const [tid, meta] of pendingTasks.entries()) {
+          if (meta.isTimer && (meta.timerCondition === 'any' || meta.timerCondition === sender)) {
+            pendingTasks.delete(tid);
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    pendingBackgroundTasks: Array.from(pendingTasks.keys()),
+    pendingSubagents: Array.from(pendingSubagents),
+  };
+}
+
 export function analyzeTranscript(entries, { nowMs, contextLimit } = {}) {
   const safeEntries = Array.isArray(entries) ? entries : [];
   const effectiveContextLimit =
@@ -199,15 +328,26 @@ export function analyzeTranscript(entries, { nowMs, contextLimit } = {}) {
   const turnEntries = lastUserIdx >= 0 ? safeEntries.slice(lastUserIdx) : safeEntries;
 
   let lastResp = null;
+  let lastRespIdx = -1;
   for (let i = turnEntries.length - 1; i >= 0; i -= 1) {
     if (turnEntries[i]?.type === 'PLANNER_RESPONSE') {
       lastResp = turnEntries[i];
+      lastRespIdx = i;
       break;
     }
   }
 
   const hasToolCalls = Array.isArray(lastResp?.tool_calls) && lastResp.tool_calls.length > 0;
-  const isTurnComplete = Boolean(lastResp && !hasToolCalls);
+  const { pendingBackgroundTasks, pendingSubagents } = detectPendingAsyncWork(turnEntries);
+  const hasPendingAsync = pendingBackgroundTasks.length > 0 || pendingSubagents.length > 0;
+  const hasUnansweredEventAfterLastResp =
+    lastRespIdx >= 0 &&
+    turnEntries
+      .slice(lastRespIdx + 1)
+      .some((e) => e?.type === 'GENERIC' || (e?.type === 'SYSTEM_MESSAGE' && e?.source !== 'SYSTEM_SDK'));
+  const isTurnComplete = Boolean(
+    lastResp && !hasToolCalls && !hasPendingAsync && !hasUnansweredEventAfterLastResp
+  );
   const finalStepIndex = typeof lastResp?.step_index === 'number' ? lastResp.step_index : null;
 
   const turnDurationMs = getDurationMs(turnEntries, nowMs);
@@ -401,6 +541,9 @@ export function analyzeTranscript(entries, { nowMs, contextLimit } = {}) {
   return {
     isTurnComplete,
     finalStepIndex,
+    pendingBackgroundTasks,
+    pendingSubagents,
+    hasPendingAsync,
     turnDurationMs,
     sessionDurationMs,
     turnModelCalls,
@@ -528,7 +671,10 @@ export function renderDiagnosticCard(report, { mode = 'standard' } = {}) {
   }
 
   const hasWarn = anomalies.some((a) => a.severity === 'warn');
-  const nextActions = ['是否需要执行 `/learn` 沉淀本次纠偏或项目经验？'];
+  const nextActions = [
+    '是否需要执行 `/learn` 沉淀本次纠偏或规则？',
+    '是否需要复盘本项目并沉淀到 Notion（调用 `/review-and-reflection`）？',
+  ];
   if (report.peakContextTokens >= CONTEXT_WARN_THRESHOLD || report.sessionTokens.total >= SESSION_TOKEN_WARN_THRESHOLD) {
     nextActions.push('是否立即执行 `/compact` 释放上下文？');
   }
