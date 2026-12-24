@@ -24,10 +24,10 @@
 
 | 类别 | 插件 / 工具 | 说明 |
 | :--- | :--- | :--- |
-| 内置核心 | `antigravity-go` | 7 个核心工程技能 + 安全硬闸 + 子代理降档 + 零 Token 结项诊断卡（可选启用 `mcode-delegator`） |
+| 内置核心 | `antigravity-go` | 8 个核心工程技能 + 安全硬闸 + 子代理降档 + 零 Token 结项诊断卡（可选启用 `mcode-delegator`） |
 | 推荐伴生 | `context7` | 最新库/框架文档查询 |
 | 推荐伴生 | `modern-web-guidance-plugin` | 现代 HTML/CSS/JS 与 CWV 规范 |
-| 推荐伴生 | `demolab` | 视觉设计增强（`gemini-frontend-design` / `nano-banana-parallax` / `deep-research`） |
+| 推荐伴生 | `demolab` | 视觉设计增强（`gemini-frontend-design` / `nano-banana-parallax` / `deep-research`）；安装：`agy plugin install https://github.com/google-gemini/demolab` |
 | 可选执行 | `mcode` (MiniMax Code CLI) | 搭配 MiniMax Token Plan 执行有界编码批次 |
 
 运行 `node scripts/install.mjs --check` 可随时自检上述伴生插件与 `mcode` 的就绪状态。

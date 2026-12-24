@@ -1,7 +1,7 @@
 {
   "name": "antigravity-go",
   "displayName": "Antigravity Go",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "面向 Antigravity 原生 Orchestrator 工作流的零冲突工程技能包、生产安全硬闸与零 Token 任务结项诊断报告插件。",
   "author": "biranzhong",
   "suggestedPrompts": [

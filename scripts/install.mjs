@@ -39,7 +39,7 @@ const COMPANION_PLUGINS = [
   {
     dir: 'demolab',
     label: 'Gemini DemoLab',
-    hint: '在 Marketplace 安装 demolab（提供 gemini-frontend-design / deep-research / nano-banana-parallax）',
+    hint: '运行 agy plugin install https://github.com/google-gemini/demolab（无 agy CLI 可 git clone 到 ~/.gemini/config/plugins/demolab）',
   },
 ];
 
