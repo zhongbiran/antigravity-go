@@ -271,3 +271,73 @@ test('telemetry computes context usage bar, composition, and respects compact/st
   assert.match(detailedCard, /\| 模型 \|/);
   assert.match(detailedCard, /gemini-4-neon-medium/);
 });
+
+test('coaching hints detect high tool output ratio, Gemini API without docs MCP, and solo large edits', () => {
+  const entries = [
+    {
+      step_index: 0,
+      type: 'USER_INPUT',
+      created_at: '2026-12-20T08:00:00Z',
+      content: 'add gemini api call across files',
+    },
+    {
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-20T08:00:10Z',
+      model: 'gemini-4-neon-medium',
+      input_tokens: 10000,
+      cache_read_tokens: 100000,
+      output_tokens: 200,
+      tool_calls: [
+        { name: 'edit_file', args: { Path: '/repo/a.ts', Replacement: 'import { GoogleGenAI } from "@google/genai"' } },
+        { name: 'edit_file', args: { Path: '/repo/b.ts', Replacement: 'b' } },
+        { name: 'edit_file', args: { Path: '/repo/c.ts', Replacement: 'c' } },
+        { name: 'write_file', args: { Path: '/repo/d.ts', Content: 'd' } },
+      ],
+    },
+    {
+      step_index: 2,
+      type: 'GENERIC',
+      created_at: '2026-12-20T08:00:15Z',
+      content: 'x'.repeat(2000),
+      exit_code: 0,
+    },
+    {
+      step_index: 3,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-20T08:04:00Z',
+      model: 'gemini-4-neon-medium',
+      input_tokens: 5000,
+      cache_read_tokens: 110000,
+      output_tokens: 150,
+      tool_calls: [],
+    },
+  ];
+
+  const report = analyzeTranscript(entries);
+  const codes = report.anomalies.map((a) => a.code);
+  assert.ok(codes.includes('high-tool-output-ratio'));
+  assert.ok(codes.includes('gemini-api-without-docs-mcp'));
+  assert.ok(codes.includes('solo-large-turn-swarm-hint'));
+
+  // Calling docs MCP suppresses gemini-api-without-docs-mcp
+  const withDocsMcp = [
+    ...entries.slice(0, 2),
+    {
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-20T08:00:12Z',
+      model: 'gemini-4-neon-medium',
+      input_tokens: 1000,
+      cache_read_tokens: 100000,
+      output_tokens: 50,
+      tool_calls: [{ name: 'call_mcp_tool', args: { ServerName: 'context7', ToolName: 'query-docs' } }],
+    },
+    ...entries.slice(2),
+  ];
+  const reportWithDocs = analyzeTranscript(withDocsMcp);
+  assert.equal(
+    reportWithDocs.anomalies.some((a) => a.code === 'gemini-api-without-docs-mcp'),
+    false
+  );
+});

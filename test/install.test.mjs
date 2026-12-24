@@ -28,7 +28,7 @@ test('parseInstallArgs parses delegate flags and rejects unknown values', () => 
   assert.throws(() => parseInstallArgs(['--delegate', 'codex']), /不支持/);
 });
 
-test('installPlugin links 7 core skills without mcode-delegator when delegate=none', () => {
+test('installPlugin links 8 core skills without mcode-delegator when delegate=none', () => {
   const tmp = makeTempTarget();
   try {
     const res = installPlugin({
@@ -37,8 +37,8 @@ test('installPlugin links 7 core skills without mcode-delegator when delegate=no
       delegate: 'none',
       useCopy: false,
     });
-    assert.equal(res.coreSkills.length, 7);
-    assert.equal(res.installedSkills.length, 7);
+    assert.equal(res.coreSkills.length, 8);
+    assert.equal(res.installedSkills.length, 8);
     assert.equal(res.delegateCli, 'none');
     assert.ok(fs.lstatSync(path.join(tmp.targetDir, 'plugin.json')).isSymbolicLink());
     assert.ok(fs.lstatSync(path.join(tmp.targetDir, 'hooks.json')).isSymbolicLink());
@@ -63,8 +63,8 @@ test('installPlugin adds and cleanly removes mcode-delegator across reinstalls',
       delegate: 'mcode',
       useCopy: false,
     });
-    assert.equal(withMcode.coreSkills.length, 7);
-    assert.equal(withMcode.installedSkills.length, 8);
+    assert.equal(withMcode.coreSkills.length, 8);
+    assert.equal(withMcode.installedSkills.length, 9);
     assert.equal(withMcode.defaultPreset, 'fast');
     assert.ok(
       fs.lstatSync(path.join(tmp.targetDir, 'skills', 'mcode-delegator')).isSymbolicLink()
@@ -76,7 +76,7 @@ test('installPlugin adds and cleanly removes mcode-delegator across reinstalls',
       delegate: 'none',
       useCopy: false,
     });
-    assert.equal(withoutMcode.installedSkills.length, 7);
+    assert.equal(withoutMcode.installedSkills.length, 8);
     assert.equal(fs.existsSync(path.join(tmp.targetDir, 'skills', 'mcode-delegator')), false);
   } finally {
     tmp.cleanup();

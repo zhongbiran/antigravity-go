@@ -225,7 +225,7 @@ async function promptDelegateSelection({
 
   console.log('');
   log('请选择是否启用额外的委派 CLI（当前仅支持 mcode）：');
-  console.log('  1) 不启用额外委派 CLI（仅安装内置 7 个核心技能）');
+  console.log('  1) 不启用额外委派 CLI（仅安装内置核心技能）');
   console.log(
     `  2) 启用 MiniMax Code CLI (mcode)（默认 fast = DeepSeek-Flash-1214）[${detectLabel}]`
   );
@@ -249,7 +249,7 @@ function readDelegateEnabledStatus(targetDir = TARGET_DIR) {
 }
 
 function printEnvironmentCheck(targetDir = TARGET_DIR) {
-  log('伴生插件与执行环境自检（均为可选增强，缺失不影响内置 7 个核心技能运行）：');
+  log('伴生插件与执行环境自检（均为可选增强，缺失不影响内置核心技能运行）：');
   console.log('');
   console.log('  插件 / 工具                     状态          说明');
   console.log('  ------------------------------  ------------  ----------------------------------------------');
@@ -274,6 +274,8 @@ function printEnvironmentCheck(targetDir = TARGET_DIR) {
 
 function printCompanions() {
   log('可选伴生工具（按需手动安装，不随插件强制绑定）：');
+  console.log('  - Gemini Docs MCP（接入最新 Gemini API 实时文档，防过时 SDK 幻觉）:');
+  console.log('      https://aistudio.google.com/docs/coding-agents');
   console.log('  - chrome-devtools-mcp（浏览器性能抓包与网络调试）:');
   console.log('      npx -y chrome-devtools-mcp@latest');
   console.log('  - codegraph（Rust 本地代码知识图谱索引）:');

@@ -3,10 +3,10 @@
 面向 **Antigravity 原生 `Orchestrator` 工作流**的零冲突工程技能包、生产安全硬闸与**零 Token 任务结项诊断台**。
 
 - **零常驻 `rules/AGENTS.md`**：不抢 `/grill-me`、`/plan`、`/swarm` 主流程，平时零额外上下文开销。
-- **装完即用 7 个核心技能 + 1 个可选委派技能**：按需触发，覆盖编码纪律、跨端契约、隔离安全、前端验收、Rust 硬件、根因熔断与安全审计；安装时可按需启用 MiniMax `mcode` 委派技能（默认 `fast` = `DeepSeek-Flash-1214`）。
+- **装完即用 8 个核心技能 + 1 个可选委派技能**：按需触发，覆盖编码纪律、跨端契约、隔离安全、前端验收、Rust 硬件、根因熔断、安全审计与 Gemini API 实时文档/切片；安装时可按需启用 MiniMax `mcode` 委派技能（默认 `fast` = `DeepSeek-Flash-1214`）。
 - **零 Token 结项诊断卡片**：任务结束自动解析 `transcript.jsonl`，通过 `metadata.user_markdown` 直接渲染给用户看（模型不可见、消耗 0 token）。
 
-## 内置技能（7 个核心 + 1 个可选委派）
+## 内置技能（8 个核心 + 1 个可选委派）
 
 | 技能 | 定位 |
 | :--- | :--- |
@@ -17,6 +17,7 @@
 | `rust-hardware-protocol` | Rust 串口/USB/BLE 协议、`no_std`、`unsafe`/FFI 与 Mock 隔离 |
 | `root-cause-and-escalation` | 证据与假设隔离、先红后绿最小复现、连续报错熔断 |
 | `security-diff-review` | 高危 Diff/PR 差异化安全审计与强制误报剔除 |
+| `gemini-api-and-slicing` | Gemini API 优先查实时文档 MCP（防过时 SDK）与大文件/媒体按需 File Slicing |
 | `mcode-delegator`（可选） | 安装时选择启用 `--delegate mcode` 才加入；默认 `fast`（`minimax/DeepSeek-Flash` / `DeepSeek-Flash-1214`） |
 
 ## 伴生插件生态（可选增强，缺失不影响内置能力）
@@ -41,7 +42,7 @@
    - **上下文窗口进度条**：16 格可视化进度条 + 当前/上限/峰值 Token（`standard`/`detailed` 含消息/工具/系统内容构成估算）
    - **并发与后台状态**：Subagent 数、疑似仍在运行的后台守护任务数、命令异常退出次数
    - **分模型统计表**：多模型（Planner vs Executor）自动展示；`detailed` 模式单模型也展示
-   - **自动异常诊断与结项提醒**：重复命令报错、未清理后台进程、上下文峰值偏高（建议 `/compact`）、低缓存命中率、`/learn` 沉淀提示
+   - **自动异常诊断与结项提醒**：重复命令报错、未清理后台进程、上下文峰值偏高（建议 `/compact`）、低缓存命中率、工具输出占比过高（建议切片）、涉及 Gemini API 未查文档 MCP、单会话多文件大改未并发（建议 `/swarm`）、`/learn` 沉淀提示
 
 ## 安装与卸载
 

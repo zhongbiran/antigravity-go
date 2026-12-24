@@ -4,8 +4,17 @@ const CONTEXT_WARN_THRESHOLD = 200_000;
 const SESSION_TOKEN_WARN_THRESHOLD = 500_000;
 const LOW_CACHE_HIT_THRESHOLD = 0.3;
 const LOW_CACHE_MIN_CALLS = 4;
+const HIGH_TOOL_OUTPUT_PCT = 70;
+const HIGH_TOOL_OUTPUT_MIN_CONTEXT = 100_000;
+const SWARM_HINT_MIN_EDITED_FILES = 4;
+const SWARM_HINT_MIN_MODEL_CALLS = 8;
+const SWARM_HINT_MIN_DURATION_MS = 180_000;
 const DEFAULT_CONTEXT_LIMIT = 1_000_000;
 const CONTEXT_BAR_WIDTH = 16;
+
+const GEMINI_API_HINT_RE =
+  /@google\/genai|google-genai|generativelanguage\.googleapis\.com|ai\.google\.dev|aistudio\.google\.com\/docs|vertexai/i;
+const DOC_MCP_HINT_RE = /context7|gemini.*doc|resolve-library-id|query-docs/i;
 
 function parseArgValue(value) {
   if (typeof value !== 'string') return value;
@@ -218,6 +227,9 @@ export function analyzeTranscript(entries, { nowMs, contextLimit } = {}) {
   const daemonLabels = [];
   let turnFailedCommands = 0;
   let sessionFailedCommands = 0;
+  let turnTouchedGeminiApi = false;
+  let turnUsedDocsMcp = false;
+  const turnEditedFiles = new Set();
 
   for (const entry of safeEntries) {
     if (entry?.type === 'PLANNER_RESPONSE') {
@@ -266,6 +278,35 @@ export function analyzeTranscript(entries, { nowMs, contextLimit } = {}) {
       if (Array.isArray(entry?.tool_calls)) {
         for (const call of entry.tool_calls) {
           turnSubagents += countSubagentsFromCall(call);
+          const name = call?.name || '';
+          const args = call?.args || {};
+          if (name === 'edit_file' || name === 'write_file') {
+            const targetPath = getArg(args, 'Path');
+            if (typeof targetPath === 'string' && targetPath.trim()) {
+              turnEditedFiles.add(targetPath.trim());
+            }
+          }
+          if (name === 'call_mcp_tool') {
+            const serverName = String(getArg(args, 'ServerName') || '');
+            const toolName = String(getArg(args, 'ToolName') || '');
+            if (DOC_MCP_HINT_RE.test(serverName) || DOC_MCP_HINT_RE.test(toolName)) {
+              turnUsedDocsMcp = true;
+            }
+          } else if (DOC_MCP_HINT_RE.test(name)) {
+            turnUsedDocsMcp = true;
+          }
+          if (!turnTouchedGeminiApi) {
+            const serializedArgs = (() => {
+              try {
+                return JSON.stringify(args);
+              } catch {
+                return '';
+              }
+            })();
+            if (serializedArgs && GEMINI_API_HINT_RE.test(serializedArgs)) {
+              turnTouchedGeminiApi = true;
+            }
+          }
         }
       }
     } else if (entry?.type === 'GENERIC' && typeof entry?.exit_code === 'number' && entry.exit_code !== 0) {
@@ -322,6 +363,38 @@ export function analyzeTranscript(entries, { nowMs, contextLimit } = {}) {
       severity: 'info',
       code: 'low-cache-hit-rate',
       message: `本轮缓存命中率偏低（${formatPercent(turnTokens.cacheHitRate)}），多轮长任务可尽量保持单会话连续或先 \`/plan\` 收敛范围。`,
+    });
+  }
+
+  if (
+    resolvedLatestContext >= HIGH_TOOL_OUTPUT_MIN_CONTEXT &&
+    contextComposition.toolsPct >= HIGH_TOOL_OUTPUT_PCT
+  ) {
+    anomalies.push({
+      severity: 'info',
+      code: 'high-tool-output-ratio',
+      message: `工具输出占上下文约 ${contextComposition.toolsPct.toFixed(1)}%，可能整读了大文件或长日志；下次优先按行切片（StartLine/EndLine）、\`rg\` 过滤或 File Slicing。`,
+    });
+  }
+
+  if (turnTouchedGeminiApi && !turnUsedDocsMcp) {
+    anomalies.push({
+      severity: 'info',
+      code: 'gemini-api-without-docs-mcp',
+      message:
+        '检测到本轮涉及 Gemini API/SDK，但未查询实时文档 MCP（如 `context7` / Gemini Docs MCP）；建议先查文档防过时写法（官方评测通过率 96.3%、省 63% token）。',
+    });
+  }
+
+  if (
+    turnSubagents === 0 &&
+    turnEditedFiles.size >= SWARM_HINT_MIN_EDITED_FILES &&
+    (turnModelCalls >= SWARM_HINT_MIN_MODEL_CALLS || turnDurationMs >= SWARM_HINT_MIN_DURATION_MS)
+  ) {
+    anomalies.push({
+      severity: 'info',
+      code: 'solo-large-turn-swarm-hint',
+      message: `本轮单会话改动了 ${turnEditedFiles.size} 个文件且未派并发；下次跨模块任务可先定契约再切 \`/swarm\` 隔离工作区并行推进（或用 Remote Agents 异步执行）。`,
     });
   }
 
