@@ -1,6 +1,6 @@
 ---
 name: gemini-api-and-slicing
-description: 编写或调试 Gemini API（@google/genai、google-genai、Vertex AI、AI Studio）及向模型传递大文件/PDF/Office/音视频时按需激活。优先查实时文档 MCP 避免过时 SDK 幻觉，并强制按需切片控制 Token 与上下文噪声。
+description: 编写或调试 Gemini API（@google/genai、google-genai、Vertex AI、AI Studio）、批量分类/打分粗筛（Decisions API）及向模型传递大文件/PDF/Office/音视频时按需激活。优先查实时文档 MCP 避免过时 SDK 幻觉，并强制按需切片控制 Token 与上下文噪声。
 ---
 
 # Gemini API 实时文档与文件切片规范
@@ -26,6 +26,13 @@ description: 编写或调试 Gemini API（@google/genai、google-genai、Vertex 
 
 Agent 自身读取本地大文件或长日志时同理：优先使用 `StartLine`/`EndLine` 切片或 `rg` 精准过滤，禁止无范围整文件吞入上下文。
 
-## 3. 最小验证
+## 3. 批量筛选/打分优先评估 Decisions API
+
+当任务涉及大批量分类、打分、合规筛选或线索初筛（数十至数百条以上）时：
+
+1. **先评估 Gemini Decisions API 做粗筛**：生成式模型（即使 Flash）对大批量数据逐条输出长文本既慢又贵；Decisions API 近乎零输出 Token（只返回 yes/no 或分值），适合先低成本过滤掉大部分低价值条目，再把少数赢家交给主模型（Neon / Flash）精加工。
+2. **先查实时文档确认参数**：调用前通过 `gemini-api-docs` / `context7` MCP 确认当前 Decisions API 的 endpoint、请求体与响应结构，避免凭记忆猜旧字段。
+
+## 4. 最小验证
 
 - 代码改完后至少运行一次相关单测、类型检查或最小请求冒烟，确认参数与返回结构符合当前 SDK。

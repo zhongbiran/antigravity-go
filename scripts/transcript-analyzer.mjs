@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 
 const CONTEXT_WARN_THRESHOLD = 200_000;
 const SESSION_TOKEN_WARN_THRESHOLD = 500_000;
@@ -9,6 +10,7 @@ const HIGH_TOOL_OUTPUT_MIN_CONTEXT = 100_000;
 const SWARM_HINT_MIN_EDITED_FILES = 4;
 const SWARM_HINT_MIN_MODEL_CALLS = 8;
 const SWARM_HINT_MIN_DURATION_MS = 180_000;
+const INSTRUCTION_FILE_WARN_LINES = 150;
 const DEFAULT_CONTEXT_LIMIT = 1_000_000;
 const CONTEXT_BAR_WIDTH = 16;
 
@@ -314,7 +316,38 @@ function detectPendingAsyncWork(turnEntries) {
   };
 }
 
-export function analyzeTranscript(entries, { nowMs, contextLimit } = {}) {
+export function inspectInstructionFiles(workspaceDirs = [], maxLines = INSTRUCTION_FILE_WARN_LINES) {
+  if (!Array.isArray(workspaceDirs) || workspaceDirs.length === 0) return [];
+  const seenDirs = new Set();
+  const oversized = [];
+  const candidates = ['AGENTS.md', 'GEMINI.md'];
+
+  for (const dir of workspaceDirs) {
+    if (typeof dir !== 'string' || !dir.trim()) continue;
+    const resolvedDir = path.resolve(dir);
+    if (seenDirs.has(resolvedDir)) continue;
+    seenDirs.add(resolvedDir);
+
+    for (const fileName of candidates) {
+      const filePath = path.join(resolvedDir, fileName);
+      try {
+        const stat = fs.statSync(filePath);
+        if (!stat.isFile()) continue;
+        const content = fs.readFileSync(filePath, 'utf8');
+        const lineCount = content.split(/\r?\n/).length;
+        if (lineCount > maxLines) {
+          oversized.push({ filePath, fileName, lineCount });
+        }
+      } catch {
+        // Ignore missing or unreadable files.
+      }
+    }
+  }
+
+  return oversized;
+}
+
+export function analyzeTranscript(entries, { nowMs, contextLimit, workspaceDirs } = {}) {
   const safeEntries = Array.isArray(entries) ? entries : [];
   const effectiveContextLimit =
     Number.isFinite(contextLimit) && contextLimit > 0 ? contextLimit : DEFAULT_CONTEXT_LIMIT;
@@ -534,8 +567,20 @@ export function analyzeTranscript(entries, { nowMs, contextLimit } = {}) {
     anomalies.push({
       severity: 'info',
       code: 'solo-large-turn-swarm-hint',
-      message: `本轮单会话改动了 ${turnEditedFiles.size} 个文件且未派并发；下次跨模块任务可先定契约再切 \`/swarm\` 隔离工作区并行推进（或用 Remote Agents 异步执行）。`,
+      message: `本轮单会话改动了 ${turnEditedFiles.size} 个文件且未派并发；下次跨模块任务可先定契约再切 \`/swarm\` 隔离工作区并行推进（或用 Remote Agents 异步执行）；SOP 明确的批量子任务可为 worker 指定 \`flash\` / 轻量模型提速降本。`,
     });
+  }
+
+  if (Array.isArray(workspaceDirs) && workspaceDirs.length > 0) {
+    const bloatedFiles = inspectInstructionFiles(workspaceDirs);
+    if (bloatedFiles.length > 0) {
+      const details = bloatedFiles.map((f) => `\`${f.fileName}\`（${f.lineCount} 行）`).join('、');
+      anomalies.push({
+        severity: 'info',
+        code: 'bloated-instruction-file',
+        message: `当前工作区常驻指令文件偏长：${details}；建议精简至 ≤ 60~150 行（仅保留目录地图、验证命令、模型分工与安全红线），将长 SOP 拆分为按需 \`SKILL.md\`。`,
+      });
+    }
   }
 
   return {

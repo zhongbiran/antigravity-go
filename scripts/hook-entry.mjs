@@ -147,7 +147,17 @@ export function handleHookPayload(payload, options = {}) {
 
     const contextLimit = Number(env.ANTIGRAVITY_GO_CONTEXT_LIMIT) || undefined;
     const summaryMode = env.ANTIGRAVITY_GO_SUMMARY_MODE || 'standard';
-    const report = analyzeTranscript(entries, { nowMs: options.nowMs, contextLimit });
+    const rawWorkspaceDirs = Array.isArray(options.workspaceDirs)
+      ? options.workspaceDirs
+      : Array.isArray(payload?.workspaceRoots)
+        ? payload.workspaceRoots
+        : Array.isArray(payload?.workspacePaths)
+          ? payload.workspacePaths
+          : typeof payload?.cwd === 'string'
+            ? [payload.cwd]
+            : [];
+    const workspaceDirs = rawWorkspaceDirs.filter((d) => typeof d === 'string' && d.trim());
+    const report = analyzeTranscript(entries, { nowMs: options.nowMs, contextLimit, workspaceDirs });
     if (!report.isTurnComplete || report.finalStepIndex === null) {
       return {};
     }

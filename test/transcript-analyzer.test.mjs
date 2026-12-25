@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   analyzeTranscript,
+  inspectInstructionFiles,
   renderDiagnosticCard,
 } from '../scripts/transcript-analyzer.mjs';
 
@@ -320,6 +324,8 @@ test('coaching hints detect high tool output ratio, Gemini API without docs MCP,
   assert.ok(codes.includes('high-tool-output-ratio'));
   assert.ok(codes.includes('gemini-api-without-docs-mcp'));
   assert.ok(codes.includes('solo-large-turn-swarm-hint'));
+  const swarmHint = report.anomalies.find((a) => a.code === 'solo-large-turn-swarm-hint');
+  assert.match(swarmHint.message, /flash/);
 
   // Calling docs MCP suppresses gemini-api-without-docs-mcp
   const withDocsMcp = [
@@ -582,4 +588,55 @@ test('pending subagents block completion until reply and ignore manage_subagents
     }
   );
   assert.equal(analyzeTranscript(entries).isTurnComplete, true);
+});
+
+test('bloated-instruction-file triggers only when workspaceDirs contains AGENTS.md or GEMINI.md > 150 lines', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-go-inst-'));
+  try {
+    const entries = [
+      { step_index: 0, type: 'USER_INPUT', created_at: '2026-12-25T10:00:00Z' },
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-25T10:00:02Z',
+        model: 'gemini-4-neon-medium',
+        input_tokens: 1000,
+        cache_read_tokens: 4000,
+        output_tokens: 50,
+        tool_calls: [],
+      },
+    ];
+
+    fs.writeFileSync(path.join(tmpDir, 'AGENTS.md'), Array.from({ length: 150 }, () => 'line').join('\n'), 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'GEMINI.md'), Array.from({ length: 152 }, () => 'line').join('\n'), 'utf8');
+
+    // Omitted workspaceDirs should not trigger
+    assert.equal(
+      analyzeTranscript(entries).anomalies.some((a) => a.code === 'bloated-instruction-file'),
+      false
+    );
+
+    const found = inspectInstructionFiles([tmpDir]);
+    assert.equal(found.length, 1);
+    assert.equal(found[0].fileName, 'GEMINI.md');
+    assert.equal(found[0].lineCount, 152);
+
+    const report = analyzeTranscript(entries, { workspaceDirs: [tmpDir, tmpDir] });
+    const anomaly = report.anomalies.find((a) => a.code === 'bloated-instruction-file');
+    assert.ok(anomaly);
+    assert.equal(anomaly.severity, 'info');
+    assert.match(anomaly.message, /GEMINI\.md/);
+    assert.doesNotMatch(anomaly.message, /AGENTS\.md/);
+
+    // Slimming GEMINI.md to <= 150 lines clears the anomaly
+    fs.writeFileSync(path.join(tmpDir, 'GEMINI.md'), Array.from({ length: 150 }, () => 'line').join('\n'), 'utf8');
+    assert.equal(
+      analyzeTranscript(entries, { workspaceDirs: [tmpDir] }).anomalies.some(
+        (a) => a.code === 'bloated-instruction-file'
+      ),
+      false
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

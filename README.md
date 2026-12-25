@@ -17,7 +17,7 @@
 | `rust-hardware-protocol` | Rust 串口/USB/BLE 协议、`no_std`、`unsafe`/FFI 与 Mock 隔离 |
 | `root-cause-and-escalation` | 证据与假设隔离、先红后绿最小复现、连续报错熔断 |
 | `security-diff-review` | 高危 Diff/PR 差异化安全审计与强制误报剔除 |
-| `gemini-api-and-slicing` | Gemini API 优先查实时文档 MCP（防过时 SDK）与大文件/媒体按需 File Slicing |
+| `gemini-api-and-slicing` | Gemini API 优先查实时文档 MCP（防过时 SDK）、Decisions API 批量粗筛与大文件/媒体按需 File Slicing |
 | `review-and-reflection` | 技术经理 / 项目经理 / CEO 三视角项目复盘与 Notion 复盘库沉淀 |
 | `mcode-delegator`（可选） | 安装时选择启用 `--delegate mcode` 才加入；默认 `fast`（`minimax/DeepSeek-Flash` / `DeepSeek-Flash-1214`） |
 
@@ -43,7 +43,7 @@
    - **上下文窗口进度条**：16 格可视化进度条 + 当前/上限/峰值 Token（`standard`/`detailed` 含消息/工具/系统内容构成估算）
    - **并发与后台状态**：Subagent 数、疑似仍在运行的后台守护任务数、命令异常退出次数
    - **分模型统计表**：多模型（Planner vs Executor）自动展示；`detailed` 模式单模型也展示
-   - **自动异常诊断与结项提醒**：重复命令报错、未清理后台进程、上下文峰值偏高（建议 `/compact`）、低缓存命中率、工具输出占比过高（建议切片）、涉及 Gemini API 未查文档 MCP、单会话多文件大改未并发（建议 `/swarm`）、`/learn` 沉淀与 `/review-and-reflection` 复盘提示
+   - **自动异常诊断与结项提醒**：重复命令报错、未清理后台进程、上下文峰值偏高（建议 `/compact`）、低缓存命中率、工具输出占比过高（建议切片）、涉及 Gemini API 未查文档 MCP、单会话多文件大改未并发（建议 `/swarm` 与轻量 worker）、项目 `AGENTS.md`/`GEMINI.md` 膨胀提醒、`/learn` 沉淀与 `/review-and-reflection` 复盘提示
 
 ## 安装与卸载
 
